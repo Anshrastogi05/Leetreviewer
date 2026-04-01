@@ -4,6 +4,8 @@ import EditorPanel from "./EditorPanel";
 import ReviewPanel from "./ReviewPanel";
 import HistoryPage from "./HistoryPage";
 import Toast from "./Toast";
+import AuthPage from "./AuthPage";
+import ResetPasswordPage from "./ResetPasswordPage";
 import { useHealth } from "./useHealth";
 import { useToast } from "./useToast";
 import { submitReview, fetchHistory, fetchReviewById } from "./api";
@@ -18,6 +20,7 @@ import type {
 } from "./types";
 
 type ViewMode = "workspace" | "history";
+type AuthMode = "signin" | "signup";
 const HISTORY_PAGE_SIZE = 50;
 
 interface ExtractedMeta {
@@ -32,7 +35,9 @@ function clampScore(value: unknown): number {
 }
 
 function normaliseReview(raw: Partial<Review> | null | undefined): Review {
-  const categories = raw?.categories as Partial<Review["categories"]> | undefined;
+  const categories = raw?.categories as
+    | Partial<Review["categories"]>
+    | undefined;
 
   return {
     overallScore: clampScore(raw?.overallScore),
@@ -100,7 +105,11 @@ function isLikelyCodeLine(line: string): boolean {
   if (!l) return false;
 
   if (/([{};]|=>|==|===|!=|<=|>=|\[|\])/u.test(l)) return true;
-  if (/\b(var|let|const|function|class|def|return|import|from|if|for|while|switch|case|public|private|protected)\b/i.test(l)) {
+  if (
+    /\b(var|let|const|function|class|def|return|import|from|if|for|while|switch|case|public|private|protected)\b/i.test(
+      l,
+    )
+  ) {
     return true;
   }
   if (/\w+\s*=\s*/.test(l)) return true;
@@ -148,8 +157,9 @@ function extractMetaFromText(text: string): ExtractedMeta {
     .filter(Boolean);
 
   const diffMatch =
-    t.match(/(?:^|\n)\s*(?:difficulty\s*[:\-]?\s*)?(easy|medium|hard)\s*(?:$|\n)/i)
-    ?? t.match(/\[(easy|medium|hard)\]/i);
+    t.match(
+      /(?:^|\n)\s*(?:difficulty\s*[:\-]?\s*)?(easy|medium|hard)\s*(?:$|\n)/i,
+    ) ?? t.match(/\[(easy|medium|hard)\]/i);
 
   if (diffMatch?.[1]) {
     const d = diffMatch[1].toLowerCase();
@@ -157,8 +167,8 @@ function extractMetaFromText(text: string): ExtractedMeta {
   }
 
   const urlMatch =
-    t.match(/leetcode\.com\/problems\/([a-z0-9-]+)\//i)
-    ?? t.match(/leetcode\.com\/problems\/([a-z0-9-]+)/i);
+    t.match(/leetcode\.com\/problems\/([a-z0-9-]+)\//i) ??
+    t.match(/leetcode\.com\/problems\/([a-z0-9-]+)/i);
 
   if (urlMatch?.[1]) {
     const title = slugToTitle(urlMatch[1]);
@@ -166,7 +176,9 @@ function extractMetaFromText(text: string): ExtractedMeta {
   }
 
   if (!out.problemName) {
-    const labelMatch = t.match(/(?:^|\n)\s*(?:problem\s*name|title)\s*[:\-]\s*([^\n]+)/i);
+    const labelMatch = t.match(
+      /(?:^|\n)\s*(?:problem\s*name|title)\s*[:\-]\s*([^\n]+)/i,
+    );
     if (labelMatch?.[1]) {
       const cleaned = normaliseProblemName(labelMatch[1]);
       if (isLikelyTitleLine(cleaned)) out.problemName = cleaned;
@@ -183,11 +195,15 @@ function extractMetaFromText(text: string): ExtractedMeta {
 
   if (!out.problemName) {
     const diffLineIndex = lines.findIndex((line) =>
-      /^(?:difficulty\s*[:\-]?\s*)?(easy|medium|hard)$/i.test(line)
+      /^(?:difficulty\s*[:\-]?\s*)?(easy|medium|hard)$/i.test(line),
     );
 
     if (diffLineIndex > 0) {
-      for (let i = diffLineIndex - 1; i >= Math.max(0, diffLineIndex - 3); i -= 1) {
+      for (
+        let i = diffLineIndex - 1;
+        i >= Math.max(0, diffLineIndex - 3);
+        i -= 1
+      ) {
         const cleaned = normaliseProblemName(lines[i]);
         if (isLikelyTitleLine(cleaned)) {
           out.problemName = cleaned;
@@ -210,7 +226,39 @@ function extractMetaFromText(text: string): ExtractedMeta {
   return out;
 }
 
+function getAuthModeFromPath(pathname: string): AuthMode | null {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  if (clean === "/signin") return "signin";
+  if (clean === "/signup") return "signup";
+  return null;
+}
+
+function isPasswordRecoveryRoute(
+  pathname: string,
+  search: string,
+  hash: string,
+): boolean {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  if (clean === "/reset-password") return true;
+
+  const searchParams = new URLSearchParams(search);
+  if (searchParams.get("type") === "recovery") return true;
+
+  const hashParams = new URLSearchParams(hash.replace(/^#/, ""));
+  return hashParams.get("type") === "recovery";
+}
+
 export default function App(): React.ReactElement {
+  const authMode = getAuthModeFromPath(window.location.pathname);
+  const recoveryMode = isPasswordRecoveryRoute(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash,
+  );
+
+  if (authMode) return <AuthPage mode={authMode} />;
+  if (recoveryMode) return <ResetPasswordPage />;
+
   const { connected } = useHealth();
   const { toast, showToast } = useToast();
 
@@ -221,7 +269,7 @@ export default function App(): React.ReactElement {
   const [language, setLanguage] = useState<Language>("javascript");
   const [code, setCode] = useState<string>(DEFAULT_CODE);
   const [problemDescription, setProblemDescription] = useState<string>(
-    "Given an array of integers nums and an integer target, return indices of the two numbers such that they add up to target."
+    "Given an array of integers nums and an integer target, return indices of the two numbers such that they add up to target.",
   );
 
   const [review, setReview] = useState<Review | null>(null);
@@ -299,26 +347,28 @@ export default function App(): React.ReactElement {
 
     void loadHistoryForSignedInUser();
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!active) return;
+    const { data: listener } = supabase.auth.onAuthStateChange(
+      (_event, session) => {
+        if (!active) return;
 
-      if (!session) {
-        setHistory([]);
-        setReview(null);
-        setViewMode((prev) => (prev === "history" ? "workspace" : prev));
-        return;
-      }
-
-      void fetchHistory(HISTORY_PAGE_SIZE)
-        .then(({ reviews }) => {
-          if (!active) return;
-          setHistory(reviews.map(normaliseHistoryItem));
-        })
-        .catch(() => {
-          if (!active) return;
+        if (!session) {
           setHistory([]);
-        });
-    });
+          setReview(null);
+          setViewMode((prev) => (prev === "history" ? "workspace" : prev));
+          return;
+        }
+
+        void fetchHistory(HISTORY_PAGE_SIZE)
+          .then(({ reviews }) => {
+            if (!active) return;
+            setHistory(reviews.map(normaliseHistoryItem));
+          })
+          .catch(() => {
+            if (!active) return;
+            setHistory([]);
+          });
+      },
+    );
 
     return () => {
       active = false;
@@ -367,7 +417,10 @@ export default function App(): React.ReactElement {
       };
 
       setHistory((prev) => [entry, ...prev].slice(0, HISTORY_PAGE_SIZE));
-      showToast(`Review complete - score ${nextReview.overallScore.toFixed(1)}/10`, "success");
+      showToast(
+        `Review complete - score ${nextReview.overallScore.toFixed(1)}/10`,
+        "success",
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Something went wrong");
     } finally {
@@ -401,8 +454,8 @@ export default function App(): React.ReactElement {
                   score: review.overallScore,
                   review,
                 }
-              : entry
-          )
+              : entry,
+          ),
         );
         return;
       }
@@ -435,7 +488,11 @@ export default function App(): React.ReactElement {
         </div>
       )}
 
-      <Toast message={toast.message} type={toast.type} visible={toast.visible} />
+      <Toast
+        message={toast.message}
+        type={toast.type}
+        visible={toast.visible}
+      />
 
       <div className="lr-root">
         <Header
